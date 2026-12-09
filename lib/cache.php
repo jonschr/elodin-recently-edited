@@ -77,7 +77,7 @@ function elodin_recently_edited_mark_menu_cache_dirty() {
  *
  * The generation is part of the rendered-cache key, so bumping it also
  * invalidates caches from requests where the full admin-bar runtime was not
- * loaded and the exact transient keys cannot be calculated.
+ * loaded and the exact object-cache keys cannot be calculated.
  *
  * @since 1.4.2
  *
@@ -95,8 +95,8 @@ function elodin_recently_edited_clear_menu_cache() {
 	delete_option( 'elodin_recently_edited_menu_cache_dirty' );
 
 	if ( function_exists( 'elodin_recently_edited_get_global_menu_cache_key' ) ) {
-		delete_transient( elodin_recently_edited_get_global_menu_cache_key( true ) );
-		delete_transient( elodin_recently_edited_get_global_menu_cache_key( false ) );
+		wp_cache_delete( elodin_recently_edited_get_global_menu_cache_key( true ), 'elodin_recently_edited' );
+		wp_cache_delete( elodin_recently_edited_get_global_menu_cache_key( false ), 'elodin_recently_edited' );
 	}
 
 	elodin_recently_edited_bump_client_menu_cache_version();
@@ -164,3 +164,42 @@ add_action( 'untrashed_post', 'elodin_recently_edited_mark_menu_cache_dirty_on_c
 // Cover both wp-admin screens and front-end pages viewed by an administrator.
 add_action( 'admin_init', 'elodin_recently_edited_maybe_invalidate_dirty_menu_cache', 1 );
 add_action( 'wp', 'elodin_recently_edited_maybe_invalidate_dirty_menu_cache', 1 );
+
+/**
+ * Remove legacy database caches, including expired and orphaned generations.
+ *
+ * Delete by option name so cleanup also works after enabling an external object
+ * cache, when delete_transient() no longer touches the database. Bound each
+ * administrator request to 10 deletions; the lookup selects only names.
+ */
+function elodin_recently_edited_cleanup_legacy_cache() {
+	if ( ! current_user_can( 'manage_options' ) || get_option( 'elodin_recently_edited_cache_storage_version', 0 ) >= 1 ) {
+		return;
+	}
+
+	global $wpdb;
+	$patterns = array();
+	foreach ( array( '_transient_', '_transient_timeout_' ) as $prefix ) {
+		foreach ( array( 'elodin_recently_edited_menu_', 'elodin_recently_edited_media_v2_' ) as $cache_prefix ) {
+			$patterns[] = $wpdb->esc_like( $prefix . $cache_prefix ) . '%';
+		}
+	}
+	$names = $wpdb->get_col( $wpdb->prepare(
+		"SELECT option_name FROM {$wpdb->options}
+		WHERE option_name LIKE %s OR option_name LIKE %s
+		OR option_name LIKE %s OR option_name LIKE %s LIMIT 10",
+		$patterns
+	) );
+	if ( $wpdb->last_error ) {
+		return;
+	}
+
+	foreach ( $names as $name ) {
+		delete_option( $name );
+	}
+	// Confirm the table is empty on the next pass before retiring cleanup.
+	if ( empty( $names ) ) {
+		update_option( 'elodin_recently_edited_cache_storage_version', 1, false );
+	}
+}
+add_action( 'admin_init', 'elodin_recently_edited_cleanup_legacy_cache', 2 );

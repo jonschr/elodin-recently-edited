@@ -22,6 +22,12 @@ jQuery(function ($) {
 	var editorSaveRefreshTimer = null;
 	var rowIndex = null;
 	var virtualRows = [];
+	var virtualRowsReady = false;
+	var serverSearchKey = '';
+	var serverSearchSequence = 0;
+	var serverSearchTimer = null;
+	var serverSearchRequest = null;
+	var serverSearchPending = false;
 	var virtualFilteredRows = [];
 	var virtualDisplayItems = [];
 	var virtualDisplayOffsets = [];
@@ -207,7 +213,7 @@ jQuery(function ($) {
 
 	function updateCurrentRowHighlight($menu) {
 		var currentPostId = parseInt(ElodinRecentlyEdited.currentPostId || 0, 10);
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			virtualRows.forEach(function (record) {
 				record.current =
 					currentPostId > 0 &&
@@ -822,7 +828,7 @@ jQuery(function ($) {
 	}
 
 	function renderVirtualWindow(force) {
-		if (!virtualRows.length) {
+		if (!virtualRowsReady) {
 			return;
 		}
 
@@ -912,7 +918,7 @@ jQuery(function ($) {
 	}
 
 	function rebuildVirtualFilter(resetScroll) {
-		if (!virtualRows.length) {
+		if (!virtualRowsReady) {
 			return;
 		}
 
@@ -940,7 +946,7 @@ jQuery(function ($) {
 		renderVirtualWindow();
 
 		var $noMatchesItem = $menu.find('.elodin-recently-edited-no-matches');
-		$noMatchesItem.toggle(Boolean(query) && virtualFilteredRows.length === 0);
+		$noMatchesItem.toggle(Boolean(query) && !serverSearchPending && virtualFilteredRows.length === 0);
 	}
 
 	function bindVirtualScroll() {
@@ -963,6 +969,8 @@ jQuery(function ($) {
 	}
 
 	function initializeVirtualRows(rows) {
+		resetServerSearch();
+		virtualRowsReady = true;
 		virtualRows = rows.map(normalizeVirtualRecord).filter(function (record) {
 			return record.html && record.id;
 		});
@@ -1014,7 +1022,7 @@ jQuery(function ($) {
 	}
 
 	function syncVirtualRecordFromRow($row) {
-		if (!virtualRows.length || !$row || !$row.length) {
+		if (!virtualRowsReady || !$row || !$row.length) {
 			return null;
 		}
 
@@ -1829,14 +1837,87 @@ jQuery(function ($) {
 			});
 	}
 
+	function setServerSearchStatus(message) {
+		var $toolbar = $('#wp-admin-bar-recently-edited .elodin-recently-edited-toolbar');
+		var $status = $toolbar.parent().children('.elodin-recently-edited-search-status');
+		if (!$status.length) {
+			$status = $('<div>', { class: 'elodin-recently-edited-search-status', role: 'status', 'aria-live': 'polite' }).insertAfter($toolbar);
+		}
+		$status.text(message);
+	}
+
+	function resetServerSearch() {
+		serverSearchSequence += 1;
+		serverSearchKey = '';
+		window.clearTimeout(serverSearchTimer);
+		serverSearchTimer = null;
+		if (serverSearchRequest) { serverSearchRequest.abort(); }
+		serverSearchRequest = null;
+		serverSearchPending = false;
+		virtualRows = virtualRows.filter(function (record) { return !record.searchOnly; });
+		setServerSearchStatus('');
+	}
+
+	function scheduleServerSearch($menu, query) {
+		var group = getActiveGroup($menu);
+		query = normalizeSearchText(query);
+		var key = JSON.stringify([query, group]);
+		if (key === serverSearchKey) { return; }
+		resetServerSearch();
+		serverSearchKey = key;
+		if (query.length > 100) {
+			setServerSearchStatus('Use 100 characters or fewer to search older content.');
+			return;
+		}
+		if (query.length < 2 || group === 'media' || group === 'gravity_forms' || !ElodinRecentlyEdited.searchRestUrl) { return; }
+		var sequence = serverSearchSequence;
+		serverSearchPending = true;
+		setServerSearchStatus('Searching older content…');
+		serverSearchTimer = window.setTimeout(function () {
+			serverSearchTimer = null;
+			var request = $.ajax({
+				url: ElodinRecentlyEdited.searchRestUrl,
+				method: 'GET',
+				timeout: 15000,
+				data: { q: query, post_type: group, current_post_id: ElodinRecentlyEdited.currentPostId || 0 },
+				beforeSend: function (xhr) { xhr.setRequestHeader('X-WP-Nonce', ElodinRecentlyEdited.restNonce); },
+			});
+			serverSearchRequest = request;
+			request.done(function (response) {
+				if (sequence !== serverSearchSequence) { return; }
+				serverSearchPending = false;
+				var known = new Set(virtualRows.map(function (record) { return record.id; }));
+				(response && Array.isArray(response.rows) ? response.rows : []).forEach(function (row) {
+					var record = normalizeVirtualRecord(row);
+					if (!record.html || known.has(record.id)) { return; }
+					record.searchOnly = true;
+					known.add(record.id);
+					virtualRows.push(record);
+				});
+				sortVirtualRows();
+				rebuildVirtualFilter(false);
+				setServerSearchStatus(response && response.hasMore ? 'More matches available. Refine your search.' : '');
+				if (!virtualFilteredRows.some(function (record) { return record.id === virtualSelectedId; })) { selectFirstVisibleRow(); }
+			}).fail(function (xhr, status) {
+				if (sequence !== serverSearchSequence || status === 'abort') { return; }
+				serverSearchPending = false;
+				rebuildVirtualFilter(false);
+				setServerSearchStatus('Unable to search older content. Recent matches are still shown.');
+			}).always(function () {
+				if (serverSearchRequest === request) { serverSearchRequest = null; }
+			});
+		}, 300);
+	}
+
 	function filterMenuItems($menu, query, options) {
 		options = options || {};
 		var normalized = normalizeSearchText(query);
+		scheduleServerSearch($menu, query);
 		var matchCount = 0;
 		var activeGroup = getActiveGroup($menu);
 		updateSearchClearButton($menu);
 
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			if (activeGroup === 'media') {
 				virtualFilteredRows = [];
 				virtualDisplayItems = [];
@@ -1920,7 +2001,7 @@ jQuery(function ($) {
 	}
 
 	function sortRowsByPinnedState() {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			sortVirtualRows();
 			rebuildVirtualFilter(false);
 			return;
@@ -1957,7 +2038,7 @@ jQuery(function ($) {
 	}
 
 	function updateSectionLabels() {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			return;
 		}
 
@@ -2002,7 +2083,7 @@ jQuery(function ($) {
 			.find('.elodin-recently-edited-list-item.is-keyboard-selected')
 			.removeClass('is-keyboard-selected');
 
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			var record = indexedRow && (indexedRow.record || indexedRow);
 			if (!record || !record.id) {
 				virtualSelectedId = '';
@@ -2040,7 +2121,7 @@ jQuery(function ($) {
 	}
 
 	function selectFirstVisibleRow() {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			setSelectedIndexedRow(virtualFilteredRows[0] || null);
 			return;
 		}
@@ -2048,7 +2129,7 @@ jQuery(function ($) {
 	}
 
 	function selectCurrentVisibleRowOrFirst() {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			setSelectedIndexedRow(getCurrentVisibleRow() || virtualFilteredRows[0] || null);
 			return;
 		}
@@ -2076,7 +2157,7 @@ jQuery(function ($) {
 	function getCurrentVisibleRow() {
 		var currentPostId = parseInt(ElodinRecentlyEdited.currentPostId || 0, 10);
 
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			return virtualFilteredRows.find(function (record) {
 				return (
 					record.current ||
@@ -2104,7 +2185,7 @@ jQuery(function ($) {
 	}
 
 	function getRowSelectionData($row) {
-		if (virtualRows.length && $row && $row.length) {
+		if (virtualRowsReady && $row && $row.length) {
 			var record = getVirtualRecordForElement($row[0]);
 			if (record) {
 				return getVirtualSelectionData(record);
@@ -2155,7 +2236,7 @@ jQuery(function ($) {
 	}
 
 	function getSelectedRowSelection(menuId) {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			return getVirtualSelectionData(getVirtualRecordById(virtualSelectedId));
 		}
 
@@ -2215,7 +2296,7 @@ jQuery(function ($) {
 		var storedTargetUrl = $menu.data('restoreTargetUrl');
 		var selectedRow = getCurrentVisibleRow() || null;
 
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			if (!selectedRow && storedSelection && storedSelection.resourceId && storedSelection.resourceType) {
 				selectedRow = virtualFilteredRows.find(function (record) {
 					return (
@@ -2352,7 +2433,7 @@ jQuery(function ($) {
 	}
 
 	function selectRelativeVisibleRow(step) {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			if (!virtualFilteredRows.length) {
 				setSelectedIndexedRow(null);
 				return;
@@ -2394,7 +2475,7 @@ jQuery(function ($) {
 	}
 
 	function openSelectedRow(useEditUrl) {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			var virtualRecord =
 				getVirtualRecordById(virtualSelectedId) || virtualFilteredRows[0];
 			var renderedVirtualRow = ensureVirtualRecordRendered(virtualRecord);
@@ -2645,7 +2726,7 @@ jQuery(function ($) {
 	}
 
 	function toggleSelectedRowPin() {
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			var virtualRecord =
 				getVirtualRecordById(virtualSelectedId) || virtualFilteredRows[0];
 			var renderedVirtualRow = ensureVirtualRecordRendered(virtualRecord);
@@ -2749,7 +2830,7 @@ jQuery(function ($) {
 			loadMediaItems();
 		}
 
-		if (virtualRows.length) {
+		if (virtualRowsReady) {
 			filterMenuItems(
 				$menu,
 				$menu.find('.elodin-recently-edited-search-input').first().val(),

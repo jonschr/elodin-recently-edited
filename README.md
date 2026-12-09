@@ -77,3 +77,58 @@ already past that deadline. The choice is saved in this browser for the current 
 synchronized between its open tabs. Browser storage is isolated by origin, so
 unrelated websites and different browser profiles keep separate preferences.
 If browser storage is blocked, the toggle still works for the current page.
+
+## Cache storage
+
+Menus use the existing per-user browser cache: localStorage for small indexes
+and IndexedDB for larger ones. Media uses its separate browser cache. Server
+payloads use the WordPress object cache (shared across requests with a persistent
+backend such as Redis/Memcached, otherwise held only for the current request).
+The plugin no longer saves menu or media payloads as database transients.
+Without persistent object caching, a new browser or invalidated browser cache
+must build its index once through the authenticated REST endpoint.
+
+On administrator visits, the plugin removes up to 10 legacy cache options per
+request, including timeout entries and orphaned or expired generations. It uses
+WordPress option deletion APIs and also cleans database entries left behind when
+external object caching was enabled. Cleanup continues across visits until no
+matching entries remain, then a tiny non-autoloaded storage-version marker
+retires it. The existing generation and dirty markers still handle invalidation.
+
+To check cleanup, invalidation, and REST cache storage using this checkout even
+when the development site's plugin symlink points elsewhere:
+
+```sh
+wp --path="$(cove path recently-edited-main-dev)" \
+  --skip-plugins=elodin-recently-edited eval-file tests/cache-storage-smoke.php
+```
+
+This check creates and removes temporary cache options, cleans legacy plugin
+cache entries, and restores the prior generation and migration markers. It does
+not create posts or users.
+
+## Searching older content
+
+Typing at least two characters filters the browser index immediately and, after
+300 ms without typing, searches the server for titles, slugs, and IDs beyond the
+500-row per-type index. Search respects the active post-type tab, enabled content
+types, menu statuses, and each post's edit permission. Media and Forms retain
+their separate local searches. Server requests return at most 50 matching rows,
+with a prompt to refine broad searches when more matches exist. No total-count
+query or post-content search is performed.
+
+Extra rows live only in the current search; they are removed when the query or
+tab changes and never saved into the browser index or database options. Old
+requests are canceled and late responses ignored. A failed request leaves the
+instant local results usable and shows that older content could not be searched.
+
+```sh
+node --test tests/server-search.test.js
+wp --path="$(cove path recently-edited-main-dev)" \
+  --skip-plugins=elodin-recently-edited eval-file tests/server-search-smoke.php
+```
+
+The PHP search smoke test creates and removes temporary draft posts and a
+subscriber on the development site. It checks a post outside the initial index,
+title/slug/ID matching, literal wildcard characters, post-type restrictions,
+input validation, result limits, permissions, and absence of cache-option writes.

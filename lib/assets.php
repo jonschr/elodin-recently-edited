@@ -74,6 +74,7 @@ function elodin_recently_edited_enqueue_assets() {
 			'nonceCache'    => $nonce_cache,
 			'nonceReview'   => $nonce_review,
 			'menuRestUrl'   => esc_url_raw( rest_url( 'elodin-recently-edited/v1/menu' ) ),
+			'searchRestUrl' => esc_url_raw( rest_url( 'elodin-recently-edited/v1/search' ) ),
 			'mediaRestUrl'  => esc_url_raw( rest_url( 'elodin-recently-edited/v1/media' ) ),
 			'metaRestUrl'   => esc_url_raw( rest_url( 'elodin-recently-edited/v1/posts/' ) ),
 			'restNonce'     => wp_create_nonce( 'wp_rest' ),
@@ -88,7 +89,7 @@ function elodin_recently_edited_enqueue_assets() {
 			'isAdmin'         => is_admin(),
 			'cacheKey'        => 'elodin_recently_edited_menu_' . md5( home_url() ) . '_' . ELODIN_RECENTLY_EDITED_VERSION,
 			'cacheSchema'     => function_exists( 'elodin_recently_edited_get_client_menu_cache_version' ) ? elodin_recently_edited_get_client_menu_cache_version() : 1,
-			'cacheFormat'     => 3,
+			'cacheFormat'     => 4,
 			'tooltips'        => array(
 				'search'          => __( 'Search content', 'elodin-recently-edited' ),
 				'viewCurrent'     => __( 'View current page', 'elodin-recently-edited' ),

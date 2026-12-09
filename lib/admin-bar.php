@@ -463,7 +463,7 @@ function elodin_recently_edited_get_global_menu_cache_key( $is_admin_context = n
 		wp_json_encode(
 			array(
 				'version'        => ELODIN_RECENTLY_EDITED_VERSION,
-				'schema'         => 5,
+				'schema'         => 6,
 				'generation'     => elodin_recently_edited_get_client_menu_cache_version(),
 				'statuses'       => elodin_recently_edited_get_menu_post_statuses(),
 				'limit'          => elodin_recently_edited_get_menu_item_limit(),
@@ -489,7 +489,9 @@ function elodin_recently_edited_get_global_menu_cache_key( $is_admin_context = n
  */
 function elodin_recently_edited_set_global_menu_cache_item( $value ) {
 	$ttl = (int) apply_filters( 'elodin_recently_edited_menu_cache_ttl', 10 * MINUTE_IN_SECONDS );
-	set_transient( elodin_recently_edited_get_global_menu_cache_key(), $value, $ttl );
+	// The default object cache lasts one request; Redis/Memcached can share it.
+	// Never fall back to wp_options for these potentially large fragments.
+	wp_cache_set( elodin_recently_edited_get_global_menu_cache_key(), $value, 'elodin_recently_edited', max( 0, $ttl ) );
 }
 
 /**
@@ -500,7 +502,7 @@ function elodin_recently_edited_set_global_menu_cache_item( $value ) {
  * @return array|false Cached value, or false on miss.
  */
 function elodin_recently_edited_get_global_menu_cache_item() {
-	$cache = get_transient( elodin_recently_edited_get_global_menu_cache_key() );
+	$cache = wp_cache_get( elodin_recently_edited_get_global_menu_cache_key(), 'elodin_recently_edited' );
 
 	return is_array( $cache ) ? $cache : false;
 }
@@ -726,37 +728,6 @@ function elodin_recently_edited_get_virtual_row_records( $rows ) {
 	}
 
 	return $records;
-}
-
-/**
- * Rebuild rendered menu fragments in the background.
- *
- * @since 1.4.2
- *
- * @param int $user_id User ID whose capabilities should be used for rendering.
- * @return void
- */
-function elodin_recently_edited_rebuild_menu_cache( $user_id = 0 ) {
-	$user_id = intval( $user_id );
-	if ( $user_id > 0 ) {
-		wp_set_current_user( $user_id );
-	}
-
-	if ( ! is_user_logged_in() ) {
-		return;
-	}
-
-	if ( ! class_exists( 'WP_Admin_Bar' ) ) {
-		require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
-	}
-
-	$wp_admin_bar       = new WP_Admin_Bar();
-	$previous_rendering = ! empty( $GLOBALS['elodin_recently_edited_render_full_menu'] );
-
-	show_admin_bar( true );
-	$GLOBALS['elodin_recently_edited_render_full_menu'] = true;
-	elodin_recently_edited_admin_bar( $wp_admin_bar );
-	$GLOBALS['elodin_recently_edited_render_full_menu'] = $previous_rendering;
 }
 
 /**
@@ -1575,11 +1546,11 @@ function elodin_recently_edited_get_canonical_post_rows( $type_groups, $pinned_i
  *
  * @param array $pinned_posts Pinned posts list.
  * @param array $recent_posts Recent posts list.
- * @return int Renderable row count.
+ * @return int Renderable row count, probing one beyond the display limit.
  */
 function elodin_recently_edited_count_group_rows( $pinned_posts, $recent_posts ) {
 	$count     = 0;
-	$max_items = elodin_recently_edited_get_menu_item_limit();
+	$max_items = elodin_recently_edited_get_menu_item_limit() + 1;
 	$seen_ids  = array();
 	$all_posts = array_merge( $pinned_posts, $recent_posts );
 
@@ -1987,7 +1958,7 @@ function elodin_recently_edited_admin_bar( $wp_admin_bar ) {
 				array(
 					'post_type'      => $pt_slug,
 					'post_status'    => $menu_post_statuses,
-					'posts_per_page' => $menu_item_limit,
+					'posts_per_page' => $menu_item_limit + 1,
 					'orderby'        => 'modified',
 					'order'          => 'DESC',
 				),
@@ -2001,10 +1972,11 @@ function elodin_recently_edited_admin_bar( $wp_admin_bar ) {
 		}
 
 		$type_groups[ $pt_slug ] = array(
-			'object' => $pt_obj,
-			'pinned' => $type_pinned_posts,
-			'recent' => $type_recent_posts,
-			'count'  => $type_count,
+			'object'    => $pt_obj,
+			'pinned'    => $type_pinned_posts,
+			'recent'    => $type_recent_posts,
+			'count'     => min( $type_count, $menu_item_limit ),
+			'truncated' => $type_count > $menu_item_limit,
 		);
 	}
 
@@ -2023,7 +1995,7 @@ function elodin_recently_edited_admin_bar( $wp_admin_bar ) {
 	$active_group           = ( isset( $type_groups[ $current_post_type ] ) || ( 'gravity_forms' === $current_post_type && $gravity_forms_count ) ) ? $current_post_type : 'all';
 	$all_count              = array_sum( wp_list_pluck( $type_groups, 'count' ) ) + $gravity_forms_count;
 	$post_type_links        = array(
-		'<a class="elodin-related-pill' . ( 'all' === $active_group ? ' is-active' : '' ) . '" href="#" data-related-target="all" title="' . esc_attr__( 'All content types', 'elodin-recently-edited' ) . '">' . esc_html__( 'All', 'elodin-recently-edited' ) . '<span class="elodin-related-pill-count">' . number_format_i18n( $all_count ) . '</span></a>',
+		'<a class="elodin-related-pill' . ( 'all' === $active_group ? ' is-active' : '' ) . '" href="#" data-related-target="all" title="' . esc_attr__( 'All content types', 'elodin-recently-edited' ) . '">' . esc_html__( 'All', 'elodin-recently-edited' ) . '<span class="elodin-related-pill-count">' . number_format_i18n( $all_count ) . ( in_array( true, wp_list_pluck( $type_groups, 'truncated' ), true ) ? '+' : '' ) . '</span></a>',
 	);
 
 	foreach ( $type_groups as $pt_slug => $type_group ) {
@@ -2037,7 +2009,7 @@ function elodin_recently_edited_admin_bar( $wp_admin_bar ) {
 			$type_classes .= ' is-active';
 		}
 
-		$post_type_links[] = '<a class="' . esc_attr( $type_classes ) . '" href="' . esc_url( elodin_recently_edited_get_post_type_admin_url( $pt_slug ) ) . '" data-related-target="' . esc_attr( $pt_slug ) . '" title="' . esc_attr( $pt_slug ) . '">' . esc_html( $pt_obj->labels->name ) . '<span class="elodin-related-pill-count">' . number_format_i18n( $type_group['count'] ) . '</span></a>';
+		$post_type_links[] = '<a class="' . esc_attr( $type_classes ) . '" href="' . esc_url( elodin_recently_edited_get_post_type_admin_url( $pt_slug ) ) . '" data-related-target="' . esc_attr( $pt_slug ) . '" title="' . esc_attr( $pt_slug ) . '">' . esc_html( $pt_obj->labels->name ) . '<span class="elodin-related-pill-count">' . number_format_i18n( $type_group['count'] ) . ( $type_group['truncated'] ? '+' : '' ) . '</span></a>';
 	}
 
 	if ( elodin_recently_edited_is_gravity_forms_available() ) {
@@ -2158,6 +2130,21 @@ function elodin_recently_edited_register_rest_routes() {
 
 	register_rest_route(
 		'elodin-recently-edited/v1',
+		'/search',
+		array(
+			'methods'             => WP_REST_Server::READABLE,
+			'callback'            => 'elodin_recently_edited_rest_search',
+			'permission_callback' => function () { return is_user_logged_in(); },
+			'args'                => array(
+				'q' => array( 'required' => true, 'type' => 'string', 'minLength' => 2, 'maxLength' => 100, 'validate_callback' => 'rest_validate_request_arg', 'sanitize_callback' => 'sanitize_text_field' ),
+				'post_type' => array( 'type' => 'string', 'default' => 'all', 'sanitize_callback' => 'sanitize_key' ),
+				'current_post_id' => array( 'sanitize_callback' => 'absint', 'default' => 0 ),
+			),
+		)
+	);
+
+	register_rest_route(
+		'elodin-recently-edited/v1',
 		'/media',
 		array(
 			'methods'             => WP_REST_Server::READABLE,
@@ -2187,6 +2174,67 @@ function elodin_recently_edited_register_rest_routes() {
 			),
 		)
 	);
+}
+
+/**
+ * Search beyond the browser index without rendering or persisting a full menu.
+ */
+function elodin_recently_edited_rest_search( $request ) {
+	if ( strlen( trim( $request->get_param( 'q' ) ) ) < 2 ) {
+		return new WP_Error( 'invalid_search', __( 'Enter at least two characters.', 'elodin-recently-edited' ), array( 'status' => 400 ) );
+	}
+	$types = array_keys( elodin_recently_edited_get_switchable_post_types() );
+	$type  = $request->get_param( 'post_type' );
+	if ( 'all' !== $type && ! in_array( $type, $types, true ) ) {
+		return new WP_Error( 'invalid_post_type', __( 'This content type is not available.', 'elodin-recently-edited' ), array( 'status' => 400 ) );
+	}
+	$rows = array();
+	if ( $types ) {
+		// Match the browser's literal title/slug/ID substring, never post content.
+		$search_filter = function ( $search, $query ) use ( $request ) {
+			if ( ! $query->get( 'elodin_recently_edited_search' ) ) { return $search; }
+			global $wpdb;
+			return $wpdb->prepare(
+				" AND CONCAT_WS(' ', {$wpdb->posts}.post_title, {$wpdb->posts}.post_name, {$wpdb->posts}.ID) LIKE %s ",
+				'%' . $wpdb->esc_like( trim( $request->get_param( 'q' ) ) ) . '%'
+			);
+		};
+		add_filter( 'posts_search', $search_filter, 10, 2 );
+		try {
+			$posts = get_posts( elodin_recently_edited_prepare_menu_query_args( array(
+				'post_type' => 'all' === $type ? $types : array( $type ),
+				'post_status' => elodin_recently_edited_get_menu_post_statuses(),
+				'posts_per_page' => 51,
+				'orderby' => 'modified',
+				'order' => 'DESC',
+				's' => trim( $request->get_param( 'q' ) ),
+				'suppress_filters' => false,
+				'elodin_recently_edited_search' => true,
+			) ) );
+		} finally {
+			remove_filter( 'posts_search', $search_filter, 10 );
+		}
+		elodin_recently_edited_prime_menu_row_meta( $posts );
+		foreach ( $posts as $post ) {
+			$row = elodin_recently_edited_get_post_row( $post, array(), 'all', $request->get_param( 'current_post_id' ) );
+			if ( '' !== $row ) {
+				$rows[] = '<div class="elodin-recently-edited-list-item">' . $row . '</div>';
+			}
+		}
+	}
+	$more = count( $rows ) > 50;
+	$pins = get_user_meta( get_current_user_id(), 'elodin_recently_edited_pins', true );
+	$menu = elodin_recently_edited_decorate_cached_menu(
+		array( 'post_list_rows' => array_slice( $rows, 0, 50 ) ),
+		$type, $request->get_param( 'current_post_id' ), is_array( $pins ) ? $pins : array(),
+		elodin_recently_edited_get_user_review_states( get_current_user_id() )
+	);
+	$response = rest_ensure_response( array(
+		'rows' => elodin_recently_edited_get_virtual_row_records( $menu['post_list_rows'] ),
+		'hasMore' => $more,
+	) );
+	$response->header( 'Cache-Control', 'no-store, private' );
+	return $response;
 }
 
 /**
@@ -2439,7 +2487,7 @@ function elodin_recently_edited_rest_get_post_meta( $request ) {
 function elodin_recently_edited_rest_get_media() {
 	$user_id   = get_current_user_id();
 	$cache_key = 'elodin_recently_edited_media_v2_' . $user_id . '_' . elodin_recently_edited_get_client_menu_cache_version();
-	$cached    = get_transient( $cache_key );
+	$cached    = wp_cache_get( $cache_key, 'elodin_recently_edited' );
 
 	if ( is_array( $cached ) ) {
 		return rest_ensure_response( $cached );
@@ -2504,7 +2552,7 @@ function elodin_recently_edited_rest_get_media() {
 		'items' => $items,
 		'limit' => $limit,
 	);
-	set_transient( $cache_key, $response, 10 * MINUTE_IN_SECONDS );
+	wp_cache_set( $cache_key, $response, 'elodin_recently_edited', 10 * MINUTE_IN_SECONDS );
 
 	return rest_ensure_response( $response );
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.6 - 2026-12-08
+- Moved rendered menu and media caches out of database transients into the WordPress object cache, while retaining localStorage and IndexedDB browser caching.
+- Added automatic, bounded cleanup of legacy menu and media transient options, including expired payloads and orphaned timeout entries.
+- Displayed a plus sign on post-type and All counts when results exceed the per-type menu limit.
+- Added debounced, authenticated server search for titles, slugs, and IDs beyond the browser's 500-post per-type index, with edit-permission checks and bounded responses.
+- Kept remote search results temporary, canceled obsolete requests, and preserved local search on request failures.
+- Removed the redundant server menu rebuild from the cache refresh action.
+
 ## 1.8.5 - 2026-11-18
 - Hid the menu training switch one minute after opting out, retaining an always-available control on the settings page to re-enable tooltips. The deadline persists across reloads and tabs.
 - Added action tooltips for status and post-type selectors and moved the training preference into a styled switch in the menu footer.

@@ -1657,3 +1657,12 @@
 	line-height: 14px;
 	white-space: nowrap;
 }
+
+#wp-admin-bar-recently-edited .elodin-recently-edited-search-status {
+	padding: 4px 0;
+	color: rgba(255, 255, 255, 0.7);
+	font-size: 12px;
+}
+#wp-admin-bar-recently-edited .elodin-recently-edited-search-status:empty {
+	display: none;
+}

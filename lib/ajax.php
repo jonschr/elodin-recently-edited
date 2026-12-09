@@ -25,9 +25,7 @@ function elodin_recently_edited_flush_menu_cache_ajax() {
 		elodin_recently_edited_clear_menu_cache();
 	}
 
-	if ( function_exists( 'elodin_recently_edited_rebuild_menu_cache' ) ) {
-		elodin_recently_edited_rebuild_menu_cache( get_current_user_id() );
-	}
+	// The browser's next REST request rebuilds and saves its local cache.
 
 	wp_send_json_success(
 		array(
